@@ -32,8 +32,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang lld llvm llvm-tools \
+          sudo apt-get install -y \
+            clang lld llvm \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
             bc bison flex make libssl-dev libelf-dev \
             device-tree-compiler cpio gzip xz-utils zip unzip \
