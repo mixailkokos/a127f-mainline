@@ -1,0 +1,10 @@
+/ktest/
+/linux/
+/initrd/
+/out/
+/package-work/
+/artifacts/
+/console-ramdisk.cpio
+/console-ramdisk.cpio.gz
+__pycache__/
+*.pyc

@@ -1,0 +1,132 @@
+#!/bin/busybox sh
+# Mainline Linux BusyBox init for Samsung Galaxy A12 (SM-A127F, Exynos 850).
+# Mounts pseudo-filesystems, brings up a USB CDC-ACM serial gadget and
+# respawns interactive shells on tty1 (screen) and ttyGS0 (USB serial).
+# PID 1 never exits.
+
+BB=/bin/busybox
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+export TERM=linux
+
+$BB --install -s /bin 2>/dev/null
+
+$BB mount -t proc proc /proc 2>/dev/null
+$BB mount -t sysfs sysfs /sys 2>/dev/null
+$BB mount -t devtmpfs devtmpfs /dev 2>/dev/null
+$BB mkdir -p /dev/pts /dev/shm /tmp /run /root /sys/kernel/debug /sys/kernel/config 2>/dev/null
+[ -c /dev/null ] || $BB mknod -m 666 /dev/null c 1 3 2>/dev/null
+[ -c /dev/console ] || $BB mknod -m 600 /dev/console c 5 1 2>/dev/null
+[ -c /dev/tty0 ] || $BB mknod -m 666 /dev/tty0 c 4 0 2>/dev/null
+$BB mount -t devpts devpts /dev/pts 2>/dev/null
+$BB mount -t tmpfs -o mode=1777 tmpfs /dev/shm 2>/dev/null
+$BB mount -t tmpfs tmpfs /tmp 2>/dev/null
+$BB mount -t tmpfs tmpfs /run 2>/dev/null
+$BB mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+$BB mount -t configfs configfs /sys/kernel/config 2>/dev/null
+
+# Backlight to maximum; make sure fb0 is unblanked.
+for bl in /sys/class/backlight/*; do
+  [ -w "$bl/brightness" ] && $BB cat "$bl/max_brightness" 2>/dev/null > "$bl/brightness"
+done
+[ -w /sys/class/graphics/fb0/blank ] && echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null
+
+show() {
+  echo "MAINLINE-A127F: $*" > /dev/kmsg 2>/dev/null
+  echo "" > /dev/console 2>/dev/null
+  echo "$*" > /dev/console 2>/dev/null
+}
+
+# USB CDC-ACM serial gadget: /dev/ttyGS0 on the phone, /dev/ttyACM0 on PC.
+G=/sys/kernel/config/usb_gadget/a127f
+setup_acm() {
+  udc="$1"
+  [ -d /sys/kernel/config/usb_gadget ] || return 0
+  mkdir -p "$G" 2>/dev/null || return 0
+  echo 0x0525 > "$G/idVendor" 2>/dev/null
+  echo 0xa4a7 > "$G/idProduct" 2>/dev/null
+  echo 0x0100 > "$G/bcdDevice" 2>/dev/null
+  echo 0x0200 > "$G/bcdUSB" 2>/dev/null
+  mkdir -p "$G/strings/0x409" 2>/dev/null
+  echo "Narezany" > "$G/strings/0x409/manufacturer" 2>/dev/null
+  echo "SM-A127F mainline console" > "$G/strings/0x409/product" 2>/dev/null
+  echo "a127f-mainline-1" > "$G/strings/0x409/serialnumber" 2>/dev/null
+  mkdir -p "$G/configs/c.1/strings/0x409" 2>/dev/null
+  echo "ACM serial console" > "$G/configs/c.1/strings/0x409/configuration" 2>/dev/null
+  echo 250 > "$G/configs/c.1/MaxPower" 2>/dev/null
+  mkdir -p "$G/functions/acm.usb0" 2>/dev/null
+  ln -s "$G/functions/acm.usb0" "$G/configs/c.1/acm.usb0" 2>/dev/null
+  echo "$udc" > "$G/UDC" 2>/dev/null
+  show "USB gadget: UDC=[$udc] functions=[$($BB ls "$G/functions" 2>/dev/null | $BB tr '\n' ' ')]"
+}
+
+# Wait for the UDC in the background so the framebuffer shell does not depend
+# on USB. /sys/class/udc exists even when empty, so look for an actual entry.
+(
+  i=0
+  udc=""
+  while [ -z "$udc" ] && [ "$i" -lt 60 ]; do
+    for u in /sys/class/udc/*; do
+      [ -e "$u" ] || continue
+      udc="$($BB basename "$u")"
+      break
+    done
+    [ -n "$udc" ] || { $BB sleep 1; i=$((i + 1)); }
+  done
+  if [ -n "$udc" ]; then
+    setup_acm "$udc"
+  else
+    show "USB gadget: no UDC found (dwc3 probe failed?)"
+  fi
+) &
+
+show "=========================================="
+show "  Mainline Linux booted on SM-A127F!"
+show "=========================================="
+show "Kernel: $($BB uname -a)"
+show "Model: $($BB cat /proc/device-tree/model 2>/dev/null)"
+show "Cmdline: $($BB cat /proc/cmdline 2>/dev/null)"
+show "DRM: $($BB ls /sys/class/drm 2>/dev/null | $BB tr '\n' ' ')"
+show "FB:  $($BB ls /sys/class/graphics 2>/dev/null | $BB tr '\n' ' ')"
+for f in /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/name; do
+  [ -r "$f" ] && show "$f: $($BB cat "$f" 2>/dev/null)"
+done
+
+boot_console() {
+  dev="$1"
+  $BB setsid $BB sh -c "exec $BB sh -i <$dev >$dev 2>&1"
+}
+
+# Interactive shell on VT1 (fbcon). Respawns forever.
+(
+  while true; do
+    if [ -c /dev/tty1 ]; then
+      echo "" > /dev/tty1 2>/dev/null
+      echo "Mainline SM-A127F shell (tty1). Exit respawns a new shell." > /dev/tty1 2>/dev/null
+      boot_console /dev/tty1
+    fi
+    $BB sleep 2
+  done
+) &
+
+# Interactive shell over USB ACM serial once ttyGS0 appears.
+(
+  i=0
+  while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 180 ]; do
+    $BB sleep 1
+    i=$((i + 1))
+  done
+  if [ -c /dev/ttyGS0 ]; then
+    while true; do
+      boot_console /dev/ttyGS0
+      $BB sleep 1
+    done
+  fi
+) &
+
+show "Shells: tty1 (screen) and ttyGS0 (USB ACM, /dev/ttyACM0 on PC)."
+show "PID 1 stays alive; reboot with the power key (10s) or 'reboot -f'."
+
+while true; do
+  $BB sleep 3600
+done
